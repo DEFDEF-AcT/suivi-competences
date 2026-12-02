@@ -705,13 +705,27 @@ const epOf = u => EPREUVES.find(e => e.unit === u) || null;
 const EP_BILAN = EPREUVES.filter(e => (CFG.bilanEpreuves || []).includes(e.code));
 const epTitle = e => 'Épreuve ' + e.code + ' · ' + REF[e.unit].label;
 const listFr = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' et ' + a[a.length - 1];
-const BIL_SCOPES = UNIFIED ? ['global', 'epreuves', 'pole', 'module', 'modules'] : ['bloc', 'global'];
-const BIL_KEEP = ['scope', 'pole', 'ep', 'bloc', 'module', 'classe', 'sign'];
-S.bil = Object.assign({sid:'', scope:BIL_SCOPES[0], pole:DEFAULT_UNIT, ep:'all', bloc:S.bloc, module:'', from:'', to:'', classe:true, sign:true},
+const BIL_SCOPES = UNIFIED ? ['bilan', 'epreuves', 'global', 'pole', 'module', 'modules'] : ['bloc', 'global'];
+const PB_LIST = UNIFIED ? (CFG.bilansProgression || []) : [];   // bilans de la progression proposés en tête de liste
+const BIL_KEEP = ['scope', 'pb', 'pole', 'ep', 'bloc', 'module', 'classe', 'sign'];
+S.bil = Object.assign({sid:'', scope:BIL_SCOPES[0], pb:PB_LIST[0] || '', pole:DEFAULT_UNIT, ep:'all', bloc:S.bloc, module:'', from:'', to:'', classe:true, sign:true},
   (() => { try { const o = JSON.parse(LS.get(LSK('bilan')) || '{}'); return Object.fromEntries(BIL_KEEP.filter(k => k in o).map(k => [k, o[k]])); } catch(e){ return {}; } })());
 if (!BIL_SCOPES.includes(S.bil.scope)) S.bil.scope = BIL_SCOPES[0];
 if (!REF[S.bil.pole]) S.bil.pole = DEFAULT_UNIT;
 if (S.bil.ep !== 'all' && !EP_BILAN.some(e => e.code === S.bil.ep)) S.bil.ep = 'all';
+if (!PB_LIST.includes(S.bil.pb)) S.bil.pb = PB_LIST[0] || '';
+if (S.bil.scope === 'bilan' && !PB_LIST.length) S.bil.scope = 'global';
+const bilScopeValue = o => o.scope === 'bilan' ? 'pb:' + o.pb : o.scope === 'epreuves' ? (o.ep === 'all' ? 'epreuves' : 'ep:' + o.ep) : o.scope;
+/* Modules couverts par un bilan de la progression : ceux de son titre « (M1, M2, M3) » ; un bilan de fin
+   d'année (« terminal », « année ») : tous les modules de l'année ; sinon les modules de la même année depuis le bilan précédent. */
+function pbUnits(b){
+  const U = S.prog.units, i = U.indexOf(b), isMod = u => /^M\d/.test(u.code || '');
+  const m = /\(([^)]*)\)\s*$/.exec(b.title || '');
+  if (m){ const codes = m[1].split(/[,;]\s*/).map(x => x.trim()).filter(Boolean); return U.filter(u => isMod(u) && codes.some(c => u.code === c || u.code.startsWith(c + '.') || u.code.startsWith(c + ' '))); }
+  if (/terminal|année/i.test(b.title || '')) return U.filter(u => isMod(u) && u.y === b.y);
+  const out = []; for (let j = i - 1; j >= 0 && U[j].y === b.y && !/^Bilan/i.test(U[j].code || ''); j--) if (isMod(U[j])) out.unshift(U[j]);
+  return out;
+}
 if (!REF[S.bil.bloc]) S.bil.bloc = DEFAULT_UNIT;
 // Le module n'est retenu d'une fois sur l'autre que s'il a été choisi à la main.
 const bilSave = () => LS.set(LSK('bilan'), JSON.stringify(Object.fromEntries(BIL_KEEP.filter(k => k !== 'module' || !S.bilModAuto).map(k => [k, S.bil[k]]))));
@@ -734,6 +748,7 @@ const modTitle = () => { const m = bilModules(); return 'Ensemble des modules' +
 function bilScopeLabel(o){
   if (!UNIFIED) return o.scope === 'global' ? UNITS.map(u => UNIT + ' ' + u).join(' et ') : REF[o.bloc].label;
   if (o.scope === 'global') return 'Bilan global · ' + CFG.scopeLabel;
+  if (o.scope === 'bilan'){ const b = S.prog && S.prog.units.find(u => u.code === o.pb); return b ? b.code + ' · ' + b.title : o.pb; }
   if (o.scope === 'epreuves'){ const e = EP_BILAN.find(x => x.code === o.ep); return e ? epTitle(e) : 'Épreuves ' + listFr(EP_BILAN.map(x => x.code)) + ', une par une'; }
   if (o.scope === 'pole'){ const e = epOf(o.pole); return REF[o.pole].label + (e ? ' · épreuve ' + e.code : ''); }
   if (o.scope === 'modules') return modTitle();
@@ -753,6 +768,17 @@ function bilParts(o, E){
       return {key:'p' + u, doc:o.scope === 'epreuves' && e ? epTitle(e) : bilScopeLabel(o), title:e ? epTitle(e) : REF[u].label, pole:u, evs:E, crits:REF[u].comps, acts:REF[u].acts, units:[u], mode:'crits', note:true,
         sub:[e && e.uc ? 'Unité ' + e.uc : '', e && e.coef ? 'coefficient ' + e.coef : '', m ? m.charAt(0).toUpperCase() + m.slice(1) : ''].filter(Boolean).join(' · ') + '. Tous les critères du pôle ' + u + ', quel que soit le pôle dominant de l\'évaluation.'};
     });
+  }
+  if (o.scope === 'bilan'){
+    const b = S.prog && S.prog.units.find(u => u.code === o.pb); if (!b) return [];
+    const us = pbUnits(b), ids = us.map(u => u.id), evs = E.filter(ev => ids.includes(ev.module));
+    const plan = code => ids.map(id => planned(id, code)).filter(Boolean).sort((x, y) => ST_RANK[y] - ST_RANK[x])[0] || '';
+    const inEvs = code => evs.some(ev => (ev.comps || []).some(c => COMP[c.code] && actOf(COMP[c.code]) === code));
+    const acts = ALL_ACTS.filter(a => (!/^T/.test(a.code) && plan(a.code)) || inEvs(a.code));
+    // Partie seulement d'un module (ex. M10 A2 au Bilan 3) : affichée sous son propre nom.
+    const mods = bilModules().map(g => { const us2 = g.units.filter(u => ids.includes(u.id)); return us2.length === g.units.length ? g : {...g, ids:us2.map(u => u.id), units:us2, code:us2.map(u => u.code).join(' + '), title:us2.length === 1 ? us2[0].title : g.title}; }).filter(g => g.ids.length);
+    return [{key:'pb', doc:b.code + ' · ' + b.title, title:b.code + ' · ' + b.title, sub:[perLabel(b), mods.length ? 'Modules : ' + mods.map(g => g.code).join(', ') : 'Aucun module rattaché'].filter(Boolean).join(' · '),
+      plan, mods, evs, crits:ALL_COMPS.filter(c => acts.some(a => a.code === actOf(c))), acts, units:UNITS.filter(x => acts.some(a => a.unit === x)), mode:acts.length >= 3 ? 'acts' : 'crits'}];
   }
   if (o.scope === 'module'){
     const u = progUnit(o.module), evs = E.filter(ev => ev.module === o.module);
@@ -839,7 +865,7 @@ function bodyCrits(p, s, o){
 }
 // Une partie « compétences » : bilan global (4 pôles) ou un module.
 function bodyActs(p, s, o){
-  const last = lastMap(p.evs, s.id, p.crits), st = bilStats(last, p.crits), seuil = seuilLevel(), notes = evNotes(p.evs, s.id, p.critSet), isMod = p.key === 'm';
+  const last = lastMap(p.evs, s.id, p.crits), st = bilStats(last, p.crits), seuil = seuilLevel(), notes = evNotes(p.evs, s.id, p.critSet), plan = p.plan || (p.key === 'm' ? code => planned(p.module, code) : null), isMod = !!plan;
   const actsOf = code => p.crits.filter(c => actOf(c) === code);
   const items = p.acts.map(a => {
     const cs = actsOf(a.code), mine = cs.map(c => last[c.code]).filter(Boolean).map(l => lvNum(l.lv)), v = avgOf(mine);
@@ -847,13 +873,15 @@ function bodyActs(p, s, o){
   });
   const actAvg = {}; p.units.forEach(u => { actAvg[poleCode(u)] = bilStats(last, p.crits.filter(c => c.unit === u)).avg; });
   const chart = !p.crits.some(c => p.used.has(c.code)) ? '<p class="bil-com">Aucun positionnement sur ce périmètre pour la période choisie.</p>' : radarSVG(540, items, lvNum(seuil), fullName(s), actAvg) + bilLegend(s, o);
-  const side = isMod
-    ? `<div class="bil-tile"><div><b>Prévu dans la progression</b></div><div class="bt-plan">${p.acts.filter(a => planned(p.module, a.code)).map(a => `<span>${esc(a.code)} ${stChip(planned(p.module, a.code))}</span>`).join('') || '<span class="xs muted">—</span>'}</div></div>`
+  const side = p.mods
+    ? `<div class="bil-mods"><div class="bm-h">Modules du bilan</div>${p.mods.map(g => { const ev = p.evs.filter(x => g.ids.includes(x.module)), x = bilStats(lastMap(ev, s.id, p.crits), p.crits), n = ev.filter(e => { const r = resFor(e.id, s.id); return r && !r.absent; }).length; return `<div class="bil-mt"><b>${esc(g.code)}</b><span class="el">${esc(g.title)}</span>${bilChip(x.avg)}<i>${n ? n + ' éval.' : '—'}</i></div>`; }).join('') || '<span class="xs muted">—</span>'}</div>`
+    : isMod
+    ? `<div class="bil-tile"><div><b>Prévu dans la progression</b></div><div class="bt-plan">${p.acts.filter(a => plan(a.code)).map(a => `<span>${esc(a.code)} ${stChip(plan(a.code))}</span>`).join('') || '<span class="xs muted">—</span>'}</div></div>`
     : p.units.map(u => { const e = epOf(u), x = bilStats(last, p.crits.filter(c => c.unit === u)); return `<div class="bil-tile pole-${u}"><div><b>${poleCode(u)}</b> ${esc(poleShort(u))}${e ? ` <span class="xs">· ${e.code}${e.coef ? ' coef. ' + e.coef : ''}</span>` : ''}</div><div class="bt-r">${bilChip(x.avg)}<span>${x.pos} / ${x.n} critères</span><b>${note20(x.note)}</b></div></div>`; }).join('');
   const det = `<table class="bil-table bil-det"><colgroup><col style="width:${isMod ? 52 : 60}%">${isMod ? '<col style="width:10%">' : ''}<col style="width:12%"><col style="width:16%"><col style="width:12%"></colgroup>
     <thead><tr><th>Compétence</th>${isMod ? '<th class="ctr">Prévu</th>' : ''}<th class="ctr">Niveau</th><th class="ctr">Critères positionnés</th><th class="ctr">Acquis</th></tr></thead><tbody>${p.units.map(u => {
       const acts = p.acts.filter(a => a.unit === u); if (!acts.length) return '';
-      return `<tr class="bil-grp pole-${u}"><td colspan="${isMod ? 5 : 4}" class="el">${esc(REF[u].label + (epOf(u) ? ' · ' + epLabel(epOf(u)) : ''))}</td></tr>` + acts.map(a => { const x = bilStats(last, actsOf(a.code)); return `<tr><td class="el"><b>${esc(a.code)}</b> ${esc(a.name)}</td>${isMod ? `<td class="ctr">${stChip(planned(p.module, a.code))}</td>` : ''}<td class="ctr">${bilChip(x.avg)}</td><td class="ctr">${x.pos} / ${x.n}</td><td class="ctr">${x.pos ? x.acq : '—'}</td></tr>`; }).join('');
+      return `<tr class="bil-grp pole-${u}"><td colspan="${isMod ? 5 : 4}" class="el">${esc(REF[u].label + (epOf(u) ? ' · ' + epLabel(epOf(u)) : ''))}</td></tr>` + acts.map(a => { const x = bilStats(last, actsOf(a.code)); return `<tr><td class="el"><b>${esc(a.code)}</b> ${esc(a.name)}</td>${isMod ? `<td class="ctr">${stChip(plan(a.code))}</td>` : ''}<td class="ctr">${bilChip(x.avg)}</td><td class="ctr">${x.pos} / ${x.n}</td><td class="ctr">${x.pos ? x.acq : '—'}</td></tr>`; }).join('');
     }).join('')}</tbody></table>`;
   return `<section class="bil-part"><h3>${esc(p.title)}</h3>${p.sub ? `<p class="bil-psub">${esc(p.sub)}</p>` : ''}
     <div class="bil-stats">${statTile('Moyenne des notes', notes.length ? note20(avgOf(notes)) : '—')}${statTile('Niveau moyen', bilChip(st.avg))}${statTile(esc(W.acquired) + ' (' + seuil + ' ou plus)', st.pos ? st.acq + '<small> / ' + st.pos + ' positionné' + (st.pos > 1 ? 's' : '') + '</small>' : '—')}${!isMod ? statTile('Note indicative', note20(st.note)) : ''}</div>
@@ -928,7 +956,7 @@ function sheetsModules(s, o, M, E){
 function bilFormSync(){
   const f = $('#bilForm'); if (!f) return;
   const o = S.bil, show = (id, on) => { const el = $('#' + id, f); if (el) el.hidden = !on; };
-  show('bilPoleWrap', UNIFIED && o.scope === 'pole'); show('bilEpWrap', UNIFIED && o.scope === 'epreuves'); show('bilModWrap', UNIFIED && o.scope === 'module'); show('bilBlocWrap', !UNIFIED && o.scope === 'bloc');
+  show('bilPoleWrap', UNIFIED && o.scope === 'pole'); show('bilModWrap', UNIFIED && o.scope === 'module'); show('bilBlocWrap', !UNIFIED && o.scope === 'bloc');
   const studs = sortedStudents(), sSel = $('#bilSid', f), sig = studs.map(s => s.id + s.nom + s.prenom).join('|');
   if (sSel && sSel.dataset.sig !== sig && document.activeElement !== sSel){
     if (o.sid && !stById(o.sid)) o.sid = '';
@@ -957,9 +985,12 @@ function bilRead(){
   const f = $('#bilForm'); if (!f) return;
   const v = id => { const el = $('#' + id, f); return el ? el.value : ''; }, c = id => { const el = $('#' + id, f); return !!(el && el.checked); };
   Object.assign(S.bil, {sid:v('bilSid'), from:v('bilFrom'), to:v('bilTo'), classe:c('bilClasse'), sign:c('bilSign')});
-  const sc = v('bilScope'); if (BIL_SCOPES.includes(sc)) S.bil.scope = sc;
+  const sc = v('bilScope');
+  if (sc.startsWith('pb:') && PB_LIST.includes(sc.slice(3))){ S.bil.scope = 'bilan'; S.bil.pb = sc.slice(3); }
+  else if (sc.startsWith('ep:') && EP_BILAN.some(e => e.code === sc.slice(3))){ S.bil.scope = 'epreuves'; S.bil.ep = sc.slice(3); }
+  else if (sc === 'epreuves'){ S.bil.scope = 'epreuves'; S.bil.ep = 'all'; }
+  else if (BIL_SCOPES.includes(sc)) S.bil.scope = sc;
   if (REF[Number(v('bilPole'))]) S.bil.pole = Number(v('bilPole'));
-  const ep = v('bilEp'); if (ep === 'all' || EP_BILAN.some(e => e.code === ep)) S.bil.ep = ep;
   if (REF[Number(v('bilBloc'))]) S.bil.bloc = Number(v('bilBloc'));
   if (v('bilMod') && v('bilMod') !== S.bil.module){ S.bil.module = v('bilMod'); S.bilModAuto = false; }
   bilSave(); bilFormSync(); renderBilans();
@@ -990,7 +1021,7 @@ function renderBilans(){
   const list = o.sid && stById(o.sid) ? [stById(o.sid)] : studs;
   const empty = (t, m) => { out.innerHTML = `<div class="card empty"><h2>${t}</h2><p>${m}</p></div>`; if (btn) btn.disabled = true; if (meta) meta.textContent = bilScopeLabel(o); };
   if (!studs.length) return empty('Aucun étudiant dans cette classe', 'Ajoutez les étudiants dans l\'onglet Étudiants.');
-  if (UNIFIED && (o.scope === 'module' || o.scope === 'modules') && !S.prog){
+  if (UNIFIED && ['bilan', 'module', 'modules'].includes(o.scope) && !S.prog){
     if (!S.progErr) ensureAtelier().catch(() => {});
     return empty(S.progErr ? 'Progression indisponible' : 'Chargement de la progression…', S.progErr ? esc(S.progErr) : 'Les modules de formation s\'affichent dans un instant.');
   }
@@ -1000,6 +1031,7 @@ function renderBilans(){
     list.forEach(s => sheets.push(...sheetsModules(s, o, M, E)));
   } else {
     const parts = bilParts(o, E).map(bilPrepare);
+    if (!parts.length) return empty('Bilan introuvable dans la progression', '« ' + esc(o.pb || bilScopeLabel(o)) + ' » n\'existe pas dans la progression du BTS.');
     list.forEach(s => parts.forEach((p, i) => {
       let body = p.mode === 'acts' ? bodyActs(p, s, o) : bodyCrits(p, s, o);
       if (o.scope === 'epreuves' && i === parts.length - 1) body += recapEpreuves(s, E);
@@ -1016,16 +1048,17 @@ VIEWS.bilans = {
   build(){
     if (S.route.id) S.bil.sid = S.route.id;
     const o = S.bil, ck = (id, on, t) => `<label><input type="checkbox" id="${id}"${on ? ' checked' : ''}> ${t}</label>`;
-    const scopes = UNIFIED
-      ? [['global', 'Global · les 4 pôles (1 page)'], ['epreuves', 'Par épreuve · ' + EP_BILAN.map(e => e.code).join(', ') + ' (1 page chacune)'], ['pole', 'Un pôle (1 page)'], ['module', 'Un module (1 page)'], ['modules', 'Ensemble des modules (2 pages)']]
+    // BTS : les bilans de la progression et les épreuves en tête ; les autres bilans regroupés dessous.
+    const scopes = UNIFIED ? [...PB_LIST.map(c => ['pb:' + c, c]), ...EP_BILAN.map(e => ['ep:' + e.code, 'Bilan ' + e.code])]
       : [['bloc', 'Un bloc (1 page)'], ['global', 'Les blocs ' + UNITS.join(' et ') + ' (1 page chacun)']];
+    const autres = UNIFIED ? [['global', 'Global · les 4 pôles (1 page)'], ['epreuves', 'Épreuves ' + listFr(EP_BILAN.map(e => e.code)) + ' à la suite (1 page chacune)'], ['pole', 'Un pôle (1 page)'], ['module', 'Un module (1 page)'], ['modules', 'Ensemble des modules (2 pages)']] : [];
+    const cur = bilScopeValue(o), opt = ([k, t]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(t)}</option>`;
     return `<div class="bil-tools"><div class="vhead"><div class="grow"><h1>Bilans de compétences</h1><div class="meta" id="bilMeta"></div></div>
         <div class="actions"><button class="btn btn-primary" type="button" data-act="bil-print">Imprimer ou enregistrer en PDF</button></div></div>
       <div class="card pad bil-form" id="bilForm">
         <label class="fld"><span>Étudiant</span><select id="bilSid"></select></label>
-        <label class="fld"><span>Bilan</span><select id="bilScope">${scopes.map(([k, t]) => `<option value="${k}"${k === o.scope ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+        <label class="fld"><span>Bilan</span><select id="bilScope">${scopes.map(opt).join('')}${autres.length ? `<optgroup label="Autres bilans">${autres.map(opt).join('')}</optgroup>` : ''}</select></label>
         ${UNIFIED ? `<label class="fld" id="bilPoleWrap"><span>Pôle</span><select id="bilPole">${UNITS.map(u => `<option value="${u}"${u === o.pole ? ' selected' : ''}>${esc(REF[u].label)}${epOf(u) ? ' · ' + epOf(u).code : ''}</option>`).join('')}</select></label>
-          <label class="fld" id="bilEpWrap"><span>Épreuve</span><select id="bilEp"><option value="all"${o.ep === 'all' ? ' selected' : ''}>${esc(listFr(EP_BILAN.map(e => e.code)))} : une page par épreuve</option>${EP_BILAN.map(e => `<option value="${e.code}"${e.code === o.ep ? ' selected' : ''}>${e.code} · ${esc(REF[e.unit].label)}</option>`).join('')}</select></label>
           <label class="fld" id="bilModWrap"><span>Module de formation</span><select id="bilMod"></select></label>`
           : `<label class="fld" id="bilBlocWrap"><span>${esc(UNIT)}</span><select id="bilBloc">${UNITS.map(u => `<option value="${u}"${u === o.bloc ? ' selected' : ''}>${esc(REF[u].label)}</option>`).join('')}</select></label>`}
         <label class="fld"><span>Évaluations du</span><input type="date" id="bilFrom" value="${esc(o.from)}"></label>

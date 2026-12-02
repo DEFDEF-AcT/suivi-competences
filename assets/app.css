@@ -209,6 +209,12 @@ body.atelier-mode .atelier-msg{margin:22px max(16px,3vw)}
 .bt-r{display:flex; align-items:center; gap:6px; margin-top:1px; font-size:6.8pt; color:var(--ink-2)}
 .bt-r b{margin-left:auto; color:var(--ink); font-size:8.5pt; white-space:nowrap}
 .bt-plan{display:flex; flex-wrap:wrap; gap:3px 8px; margin-top:3px}
+.bil-mods{display:grid; gap:2px; font-size:7.2pt}
+.bm-h{font-weight:700; color:var(--navy); font-size:7.5pt; margin-bottom:1px}
+.bil-mt{display:grid; grid-template-columns:auto 1fr auto auto; gap:5px; align-items:center; border:1px solid var(--line); border-radius:4px; padding:1px 5px}
+.bil-mt b{color:var(--navy)}
+.bil-mt .el{white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--ink-2)}
+.bil-mt i{font-style:normal; font-size:6.5pt; color:var(--ink-3); white-space:nowrap}
 .bil-table{width:100%; border-collapse:collapse; font-size:7.4pt; margin:3px 0; table-layout:fixed}
 .bil-table th{background:#EEF2F7; text-align:left; padding:2px 5px; font-size:6.3pt; color:var(--navy); text-transform:uppercase; letter-spacing:.03em; font-weight:700}
 .bil-table td{padding:1px 5px; border-bottom:1px solid #E6EAF0; vertical-align:middle}
