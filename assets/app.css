@@ -208,7 +208,6 @@ body.atelier-mode .atelier-msg{margin:22px max(16px,3vw)}
 .bil-tile > div:first-child b{color:var(--pole, var(--navy))}
 .bt-r{display:flex; align-items:center; gap:6px; margin-top:1px; font-size:6.8pt; color:var(--ink-2)}
 .bt-r b{margin-left:auto; color:var(--ink); font-size:8.5pt; white-space:nowrap}
-.bt-plan{display:flex; flex-wrap:wrap; gap:3px 8px; margin-top:3px}
 .bil-mods{display:grid; gap:2px; font-size:7.2pt}
 .bm-h{font-weight:700; color:var(--navy); font-size:7.5pt; margin-bottom:1px}
 .bil-mt{display:grid; grid-template-columns:auto 1fr auto auto; gap:5px; align-items:center; border:1px solid var(--line); border-radius:4px; padding:1px 5px}
@@ -233,27 +232,6 @@ body.atelier-mode .atelier-msg{margin:22px max(16px,3vw)}
 .bil-sign{display:grid; grid-template-columns:2fr 1fr 1fr; gap:6px; margin-top:6px}
 .bil-sign div{border:1px solid var(--line); border-radius:5px; min-height:19mm; padding:3px 7px; font-size:7.3pt; color:var(--ink-2)}
 .bil-foot{margin-top:5px; font-size:6.2pt; color:var(--ink-3); border-top:1px solid var(--line); padding-top:3px; line-height:1.35}
-/* Ensemble des modules */
-.bil-mx th{padding:2px 2px}
-.bil-mx th.mxp{text-align:center; color:var(--pole); background:var(--pole-bg)}
-.bil-mx th.mxh{text-align:center; font-size:6.2pt; color:var(--pole)}
-.bil-mx td{padding:1px 3px; height:9.2mm}
-.bil-mx td.mx{border-left:2px solid #fff; padding:1px}
-.mx.pl-A, .mx-sw.pl-A{background:#DAE9F7} .mx.pl-M, .mx-sw.pl-M{background:#EFCFFF} .mx.pl-FM, .mx-sw.pl-FM{background:#D9F2D0}
-.mx-pl{font-size:6.5pt; color:var(--ink-3); font-weight:700}
-.mx-per{font-size:6.2pt; color:var(--ink-3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
-.mx-sw{display:inline-block; padding:0 4px; border-radius:3px; font-weight:700; font-size:6.5pt; color:var(--ink)}
-.mx-leg{justify-content:flex-start; gap:2px 16px; margin-top:2px}
-.bil-minis{display:grid; grid-template-columns:repeat(4, 1fr); gap:5px; margin:4px 0}
-.mm{border:1px solid var(--line); border-radius:5px; padding:3px 4px 0; min-width:0}
-.mm-h{display:flex; align-items:center; gap:4px; font-size:7pt}
-.mm-h b{color:var(--navy)}
-.mm-h .el{flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--ink-2)}
-.mm-na .mini-radar{opacity:.45}
-.mini-radar{width:100%; height:auto; display:block}
-.mr-l{font-size:10.5px; fill:var(--ink-3); font-family:var(--font)}
-.mr-l.pl{fill:var(--navy); font-weight:700}
-.mr-d{fill:var(--c-student); stroke:#FFFFFF; stroke-width:1}
 .bil-bars{display:grid; gap:6px; max-width:110mm; margin:6px auto; text-align:left}
 .bb-row{display:grid; grid-template-columns:1fr 40mm auto; gap:8px; align-items:center; font-size:7.5pt}
 .bb-track{position:relative; height:9px; background:var(--surface-2); border-radius:5px}
