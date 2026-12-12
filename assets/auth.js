@@ -57,8 +57,8 @@ function watchActivity(win) {
 function startIdle() {
   if (idleTimer) return;
   watchActivity(window);
-  idleTimer = setInterval(() => { if (idleExpired()) logout('inactivite'); }, 20000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && idleExpired()) logout('inactivite'); });
+  idleTimer = setInterval(() => { if (idleExpired()) Auth.logout('inactivite'); }, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && idleExpired()) Auth.logout('inactivite'); });
 }
 
 /* ---------- Session ---------- */
