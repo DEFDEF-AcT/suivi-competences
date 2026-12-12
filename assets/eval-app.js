@@ -29,6 +29,28 @@ const LSK = k => CFG.app + '-eval-' + k;
 const UNIFIED = !!CFG.unified;
 UNITS.forEach(u => { REF[u].comps.forEach(c => { c.unit = u; }); REF[u].acts.forEach(a => { a.unit = u; }); });
 const ALL_COMPS = UNITS.flatMap(u => REF[u].comps), ALL_ACTS = UNITS.flatMap(u => REF[u].acts);
+/* Une ligne d'évaluation porte sur un critère (indicateur) ou sur une compétence entière (ex. C1.1) : la compétence
+   entière positionne alors tous ses critères au même niveau dans les synthèses, profils et bilans. */
+const REAL_ACT = Object.fromEntries(ALL_ACTS.map(a => [a.code, a]));
+const critsOf = act => ALL_COMPS.filter(c => c.act === act);
+/* Référentiel modifiable (Réglages) : le code d'origine reste l'identifiant enregistré dans les évaluations et
+   les positionnements ; le code affiché, les intitulés et les indicateurs peuvent être changés. */
+const REF_ORIG = Object.fromEntries(ALL_COMPS.map(c => [c.code, {short:c.short, full:c.full, crit:c.crit}]));
+const dc = code => (COMP[code] && COMP[code].label) || code;
+function evLineFor(ev, code){
+  const cs = ev.comps || []; if (cs.some(x => x.code === code)) return code;
+  const a = COMP[code] && COMP[code].act; return a && cs.some(x => x.code === a) ? a : null;
+}
+const evHasCrit = (ev, code) => !!evLineFor(ev, code);
+function critLevel(ev, r, code){ const k = evLineFor(ev, code); return k && r && !r.absent && r.levels ? r.levels[k] || null : null; }
+const lineAct = code => COMP[code] ? COMP[code].act : (REAL_ACT[code] ? code : null);
+const lineUnit = code => COMP[code] ? COMP[code].unit : (REAL_ACT[code] ? REAL_ACT[code].unit : null);
+function applyRefOverrides(d){
+  const over = (d && d.comps) || {};
+  ALL_COMPS.forEach(c => { const o = REF_ORIG[c.code], v = over[c.code] || {};
+    c.label = v.code && v.code !== c.code ? v.code : undefined;
+    c.short = v.short || o.short; c.full = v.full || o.full; c.crit = v.crit || o.crit; });
+}
 if (UNIFIED){ COMPS = ALL_COMPS; ACTS = ALL_ACTS; }
 const scopeLabel = () => UNIFIED ? CFG.scopeLabel : UNIT + ' ' + S.bloc;
 const poleCode = u => CFG.unitMark + u;
@@ -90,9 +112,11 @@ const sortedEvals = (dir = 'desc') => blocEvals().sort((a, b) => {
 });
 
 function evalLines(ev){
-  const lines = (ev.comps || []).filter(c => COMP[c.code]).map(c => ({
-    key:c.code, code:c.code, short:COMP[c.code].short, crit:COMP[c.code].crit, weight:UNGRADED.includes(c.status) ? 0 : num(c.weight, 1), status:c.status || ''
-  }));
+  const lines = (ev.comps || []).filter(c => COMP[c.code] || REAL_ACT[c.code]).map(c => {
+    const k = COMP[c.code], a = !k && REAL_ACT[c.code], cs = a ? critsOf(a.code) : null;
+    return {key:c.code, code:dc(c.code), whole:!!a, short:k ? k.short : a.name, crit:k ? k.crit : cs.map(x => dc(x.code) + ' ' + x.short + ' : ' + x.crit).join(' · '),
+      crits:cs ? cs.map(x => ({code:dc(x.code), short:x.short, crit:x.crit})) : null, weight:UNGRADED.includes(c.status) ? 0 : num(c.weight, 1), status:c.status || ''};
+  });
   if (ev.transverse && ev.transverse.label) lines.push({key:'TR', code:'Transverse', short:ev.transverse.label, crit:'Objectif transverse', weight:num(ev.transverse.weight, 1), status:'Objectif transverse'});
   return lines;
 }
@@ -128,8 +152,8 @@ function studentAvg(sid){
 function compHistory(sid, code){
   const out = [];
   for (const ev of sortedEvals('asc')){
-    if (!(ev.comps || []).some(c => c.code === code)) continue;
-    const r = resFor(ev.id, sid); const lv = r && !r.absent && r.levels && r.levels[code];
+    if (!evHasCrit(ev, code)) continue;
+    const lv = critLevel(ev, resFor(ev.id, sid), code);
     if (lv) out.push({ev, lv});
   }
   return out;
@@ -138,7 +162,7 @@ const lvChip = (lv, title) => lv ? `<span class="lv lv-${lv}"${title ? ` title="
 
 /* ---------- Analyse de l'acquisition ---------- */
 const seuilLevel = () => LEVELS.includes(S.config.seuil) ? S.config.seuil : 'MS';
-const usedComps = () => COMPS.filter(c => blocEvals().some(ev => (ev.comps || []).some(x => x.code === c.code)));
+const usedComps = () => COMPS.filter(c => blocEvals().some(ev => evHasCrit(ev, c.code)));
 const lvNum = lv => LEVELS.indexOf(lv) + 1;
 const fmtDateShort = d => { const x = new Date((d || '') + 'T12:00:00'); return isNaN(x) ? '' : x.toLocaleDateString('fr-FR', {day:'2-digit', month:'2-digit'}); };
 function acquisition(sid){
@@ -375,6 +399,11 @@ function subscribeGlobal(){
     S.config = snap.exists ? {points:{...DEFAULT_POINTS}, ...snap.data()} : {points:{...DEFAULT_POINTS}};
     scheduleRender();
   }, err => console.error(err));
+  S.db.doc('config/referentiel').onSnapshot(snap => {
+    S.refDoc = snap.exists ? snap.data() : null; applyRefOverrides(S.refDoc);
+    if (!S.refEdit) S.builtKey = '';   // tout réafficher avec les codes et intitulés à jour (sauf pendant la modification)
+    scheduleRender();
+  }, err => console.error(err));
   if (CFG.progression) S.db.doc('config/progression').onSnapshot(snap => { progDoc = snap.exists ? snap.data() : null; ensureAtelier().catch(() => {}); }, err => console.error(err));
 }
 function pickClass(){
@@ -598,7 +627,7 @@ VIEWS.etudiant = {
     const usedCodes = usedComps();
     const compRows = usedCodes.map((c, i) => {
       const h = compHistory(s.id, c.code); const last = h.length ? h[h.length - 1].lv : null;
-      return (UNIFIED && (i === 0 || usedCodes[i - 1].unit !== c.unit) ? `<tr class="grouprow"><td colspan="4" class="pole-${c.unit}">${esc(REF[c.unit].label)}</td></tr>` : '') + `<tr><td class="stick"><b>${c.code}</b><br><span class="xs muted">${esc(c.short)}</span></td>
+      return (UNIFIED && (i === 0 || usedCodes[i - 1].unit !== c.unit) ? `<tr class="grouprow"><td colspan="4" class="pole-${c.unit}">${esc(REF[c.unit].label)}</td></tr>` : '') + `<tr><td class="stick"><b>${esc(dc(c.code))}</b><br><span class="xs muted">${esc(c.short)}</span></td>
         <td>${h.length ? sparkSVG(h) : '<span class="muted small">Pas encore positionné</span>'}</td>
         <td><div class="timeline">${h.map(x => lvChip(x.lv, x.ev.title + ' — ' + fmtDate(x.ev.date))).join('')}</div></td>
         <td class="ctr">${lvChip(last)}</td></tr>`;
@@ -609,7 +638,7 @@ VIEWS.etudiant = {
     ACTS.forEach(a => { const vals = COMPS.filter(c => actOf(c) === a.code).map(lastOf).filter(Boolean).map(l => lvNum(l.lv)); actAvg[a.code] = vals.length ? vals.reduce((x, y) => x + y, 0) / vals.length : null; });
     const groupsHtml = ACTS.map((a, i) => (UNIFIED && (i === 0 || ACTS[i - 1].unit !== a.unit) ? `<h3 class="polehead pole-${a.unit}">${esc(REF[a.unit].label)}</h3>` : '') + `<div class="plist"><h3><span><b>${a.code}</b> ${esc(a.band)}</span>${actAvg[a.code] == null ? '' : lvChip(LEVELS[Math.round(actAvg[a.code]) - 1], 'Niveau moyen : ' + fmtNote(actAvg[a.code]) + ' sur 4')}</h3>
       <p class="xs muted" style="margin:0 0 4px">${esc(a.name)}</p>
-      ${COMPS.filter(c => actOf(c) === a.code).map(c => { const l = lastOf(c); return `<div class="plrow"><span><b>${c.code}</b>${esc(c.short)}</span>${l ? lvChip(l.lv, l.ev.title + ' — ' + fmtDate(l.ev.date)) : `<span class="xs muted">${usedSet.has(c.code) ? 'à positionner' : 'non évaluée'}</span>`}</div>`; }).join('')}</div>`).join('');
+      ${COMPS.filter(c => actOf(c) === a.code).map(c => { const l = lastOf(c); return `<div class="plrow"><span><b>${esc(dc(c.code))}</b>${esc(c.short)}</span>${l ? lvChip(l.lv, l.ev.title + ' — ' + fmtDate(l.ev.date)) : `<span class="xs muted">${usedSet.has(c.code) ? 'à positionner' : 'non évaluée'}</span>`}</div>`; }).join('')}</div>`).join('');
     const evRows = evs.slice().reverse().map(ev => {
       const r = resFor(ev.id, s.id); const lines = evalLines(ev); const n = finalNote(ev, r);
       const lv = lines.map(l => lvChip(r && !r.absent && r.levels && r.levels[l.key], l.code)).join(' ');
@@ -643,7 +672,7 @@ VIEWS.etudiant = {
       UNITS.forEach(u => { poleAvg[poleCode(u)] = avgOf(COMPS.filter(c => c.unit === u).map(lastOf).filter(Boolean).map(l => lvNum(l.lv))); });
       rd.innerHTML = radarSVG(rd.clientWidth, items, lvNum(seuil), fullName(s), poleAvg);
     }
-    else if (rd) rd.innerHTML = radarSVG(rd.clientWidth, COMPS.map(c => { const l = lastOf(c); return {code:c.code, short:c.short, act:actOf(c), na:!usedSet.has(c.code), v:l ? lvNum(l.lv) : 0, lv:l && l.lv, title:l && l.ev.title, avg:classAvgLevel(c.code)}; }), lvNum(seuil), fullName(s), actAvg);
+    else if (rd) rd.innerHTML = radarSVG(rd.clientWidth, COMPS.map(c => { const l = lastOf(c); return {code:dc(c.code), short:c.short, act:actOf(c), na:!usedSet.has(c.code), v:l ? lvNum(l.lv) : 0, lv:l && l.lv, title:l && l.ev.title, avg:classAvgLevel(c.code)}; }), lvNum(seuil), fullName(s), actAvg);
   }
 };
 
@@ -675,7 +704,7 @@ VIEWS.synthese = {
     const studs = sortedStudents(); const evs = sortedEvals('asc');
     $('#syMeta').textContent = `${studs.length} étudiants · ${evs.length} évaluations`;
     if (!studs.length || !evs.length){ $('#syBody').innerHTML = `<div class="card empty"><h2>Pas encore de quoi faire une synthèse</h2><p>La synthèse apparaît dès qu'il y a des étudiants et au moins une évaluation saisie.</p></div>`; return; }
-    const used = COMPS.filter(c => evs.some(ev => (ev.comps || []).some(x => x.code === c.code)));
+    const used = COMPS.filter(c => evs.some(ev => evHasCrit(ev, c.code)));
     const lastRows = studs.map(s => `<tr><td class="stick"><a class="namebtn" href="#etudiant-${esc(s.id)}" style="text-decoration:none">${esc(s.nom)} ${esc(s.prenom)}</a></td>${used.map(c => { const h = compHistory(s.id, c.code); const x = h[h.length - 1]; return `<td class="ctr">${lvChip(x && x.lv, x ? x.ev.title : '')}</td>`; }).join('')}<td>${acqCell(s.id)}</td><td class="num"><b>${fmtNote(studentAvg(s.id))}</b></td></tr>`).join('');
     const distRow = used.map(c => { const cnt = {MI:0, MF:0, MS:0, TBM:0}; studs.forEach(s => { const h = compHistory(s.id, c.code); const x = h[h.length - 1]; if (x) cnt[x.lv]++; }); return `<td class="ctr xs">${LEVELS.filter(k => cnt[k]).map(k => `${k} ${cnt[k]}`).join('<br>') || '—'}</td>`; }).join('');
     const avgAll = (() => { const ns = studs.map(s => studentAvg(s.id)).filter(n => n != null); return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : null; })();
@@ -684,7 +713,7 @@ VIEWS.synthese = {
     const poleTable = UNIFIED ? synthesePoles(studs, used) : '';
     const critHead = UNIFIED ? `<tr><th class="stick"></th>${UNITS.map(u => { const n = used.filter(c => c.unit === u).length; return n ? `<th colspan="${n}" class="polehead pole-${u}">${esc(REF[u].label)}</th>` : ''; }).join('')}<th></th><th></th></tr>` : '';
     $('#syBody').innerHTML = poleTable + `<div class="section"${UNIFIED ? '' : ' style="margin-top:0"'}><h2>Dernier niveau par ${UNIFIED ? 'critère' : 'compétence'}</h2>
-      <div class="tablewrap"><table><thead>${critHead}<tr><th class="stick">Étudiant</th>${used.map(c => `<th class="ctr" title="${esc(c.short)}">${c.code}<br><span style="font-weight:400">${esc(c.short)}</span></th>`).join('')}<th>Acquisition</th><th class="num">Moyenne</th></tr></thead>
+      <div class="tablewrap"><table><thead>${critHead}<tr><th class="stick">Étudiant</th>${used.map(c => `<th class="ctr" title="${esc(c.short)}">${esc(dc(c.code))}<br><span style="font-weight:400">${esc(c.short)}</span></th>`).join('')}<th>Acquisition</th><th class="num">Moyenne</th></tr></thead>
       <tbody>${lastRows}</tbody><tfoot><tr><td class="stick">Répartition</td>${distRow}<td></td><td class="num">${fmtNote(avgAll)}</td></tr></tfoot></table></div>${acqLegend()}</div>
       <div class="section"><h2>Notes par évaluation</h2>
       <div class="tablewrap"><table><thead><tr><th class="stick">Étudiant</th>${evs.map(ev => `<th class="num" title="${esc(ev.title)}">${esc(String(ev.code || ev.title).slice(0, 22))}<br><span style="font-weight:400">${UNIFIED ? poleCode(unitOf(ev)) + ' · ' : ''}${esc(fmtDate(ev.date))}</span></th>`).join('')}<th class="num">Moyenne</th></tr></thead>
@@ -765,7 +794,7 @@ function bilParts(o, E){
     const b = S.prog && S.prog.units.find(u => u.code === o.pb); if (!b) return [];
     const us = pbUnits(b), ids = us.map(u => u.id), evs = E.filter(ev => ids.includes(ev.module));
     const plan = code => ids.map(id => planned(id, code)).filter(Boolean).sort((x, y) => ST_RANK[y] - ST_RANK[x])[0] || '';
-    const inEvs = code => evs.some(ev => (ev.comps || []).some(c => COMP[c.code] && actOf(COMP[c.code]) === code));
+    const inEvs = code => evs.some(ev => (ev.comps || []).some(c => lineAct(c.code) === code));
     const acts = ALL_ACTS.filter(a => (!/^T/.test(a.code) && plan(a.code)) || inEvs(a.code));
     // Partie seulement d'un module (ex. M10 A2 au Bilan 3) : affichée sous son propre nom.
     const mods = bilModules().map(g => { const us2 = g.units.filter(u => ids.includes(u.id)); return us2.length === g.units.length ? g : {...g, ids:us2.map(u => u.id), units:us2, code:us2.map(u => u.code).join(' + '), title:us2.length === 1 ? us2[0].title : g.title}; }).filter(g => g.ids.length);
@@ -776,22 +805,22 @@ function bilParts(o, E){
 }
 function lastIn(evs, sid, code){
   for (let i = evs.length - 1; i >= 0; i--){
-    const ev = evs[i]; if (!(ev.comps || []).some(c => c.code === code)) continue;
-    const r = resFor(ev.id, sid), lv = r && !r.absent && r.levels && r.levels[code];
+    const ev = evs[i]; if (!evHasCrit(ev, code)) continue;
+    const lv = critLevel(ev, resFor(ev.id, sid), code);
     if (lv) return {ev, lv};
   }
   return null;
 }
 function histIn(evs, sid, code){
   const out = [];
-  for (const ev of evs){ if (!(ev.comps || []).some(c => c.code === code)) continue; const r = resFor(ev.id, sid), lv = r && !r.absent && r.levels && r.levels[code]; if (lv) out.push({ev, lv}); }
+  for (const ev of evs){ if (!evHasCrit(ev, code)) continue; const lv = critLevel(ev, resFor(ev.id, sid), code); if (lv) out.push({ev, lv}); }
   return out;
 }
 const lastMap = (evs, sid, crits) => { const m = {}; crits.forEach(c => { const l = lastIn(evs, sid, c.code); if (l) m[c.code] = l; }); return m; };
 // Données de la classe, calculées une fois par partie.
 function bilPrepare(p){
   const set = new Set(p.crits.map(c => c.code));
-  p.used = new Set(); p.evs.forEach(ev => (ev.comps || []).forEach(c => { if (set.has(c.code)) p.used.add(c.code); }));
+  p.used = new Set(); p.evs.forEach(ev => p.crits.forEach(c => { if (evHasCrit(ev, c.code)) p.used.add(c.code); }));
   p.critSet = set;
   p.classCrit = {};
   p.crits.forEach(c => { p.classCrit[c.code] = avgOf(S.students.map(s => { const l = lastIn(p.evs, s.id, c.code); return l ? lvNum(l.lv) : null; }).filter(x => x != null)); });
@@ -804,7 +833,7 @@ function bilStats(last, crits){
 }
 const bilChip = v => v == null ? '<span class="lv lv-none">—</span>' : lvChip(lvOfAvg(v), fmtNote(v) + ' sur 4');
 const note20 = v => v == null ? '—' : fmtNote(v) + '<small> / 20</small>';
-const evNotes = (evs, sid, critSet) => evs.filter(ev => (ev.comps || []).some(c => critSet.has(c.code))).map(ev => finalNote(ev, resFor(ev.id, sid))).filter(n => n != null);
+const evNotes = (evs, sid, critSet) => evs.filter(ev => [...critSet].some(code => evHasCrit(ev, code))).map(ev => finalNote(ev, resFor(ev.id, sid))).filter(n => n != null);
 function bilBars(items){
   return `<div class="bil-bars">${items.map(it => `<div class="bb-row"><span class="bb-l"><b>${esc(it.code)}</b> ${esc(it.short)}</span><span class="bb-track"><i style="width:${((it.v || 0) * 25).toFixed(1)}%"></i>${it.avg != null ? `<em style="left:${(it.avg * 25).toFixed(1)}%" title="Moyenne de la classe"></em>` : ''}</span>${it.lv ? lvChip(it.lv) : '<span class="lv lv-none">—</span>'}</div>`).join('')}</div>`;
 }
@@ -830,7 +859,7 @@ function bilSheet(s, o, label, body, opts = {}){
 function bodyCrits(p, s, o){
   const last = lastMap(p.evs, s.id, p.crits), st = bilStats(last, p.crits), seuil = seuilLevel(), notes = evNotes(p.evs, s.id, p.critSet);
   const actsOf = code => p.crits.filter(c => actOf(c) === code), acts = p.acts.filter(a => actsOf(a.code).length);
-  const items = p.crits.map(c => { const l = last[c.code]; return {code:c.code, short:c.short, act:actOf(c), na:!p.used.has(c.code), v:l ? lvNum(l.lv) : 0, lv:l && l.lv, title:l && l.ev.title, avg:o.classe ? p.classCrit[c.code] : null}; });
+  const items = p.crits.map(c => { const l = last[c.code]; return {code:dc(c.code), short:c.short, act:actOf(c), na:!p.used.has(c.code), v:l ? lvNum(l.lv) : 0, lv:l && l.lv, title:l && l.ev.title, avg:o.classe ? p.classCrit[c.code] : null}; });
   const actAvg = {}; acts.forEach(a => { actAvg[a.code] = bilStats(last, actsOf(a.code)).avg; });
   const chart = !p.crits.some(c => p.used.has(c.code)) ? '<p class="bil-com">Aucun positionnement sur ce périmètre pour la période choisie.</p>'
     : (items.length >= 3 ? radarSVG(540, items, lvNum(seuil), fullName(s), actAvg) : bilBars(items)) + bilLegend(s, o);
@@ -840,7 +869,7 @@ function bodyCrits(p, s, o){
       const cs = actsOf(a.code);
       return `<tr class="bil-grp${UNIFIED ? ' pole-' + a.unit : ''}"><td colspan="2" class="el"><b>${esc(a.code)}</b> ${esc(a.name)}</td><td class="ctr">${bilChip(bilStats(last, cs).avg)}</td></tr>` + cs.map(c => {
         const h = histIn(p.evs, s.id, c.code);
-        return `<tr><td class="el"><b>${esc(c.code)}</b> ${esc(c.short)}</td><td class="el">${h.length ? (h.length > 4 ? '<span class="bh-more">…</span>' : '') + h.slice(-4).map(x => `<span class="bh">${lvChip(x.lv)}<i>${esc(fmtDateShort(x.ev.date))}</i></span>`).join('') : `<span class="xs muted">${p.used.has(c.code) ? 'pas encore positionné' : 'non évalué'}</span>`}</td><td class="ctr">${lvChip(last[c.code] && last[c.code].lv)}</td></tr>`;
+        return `<tr><td class="el"><b>${esc(dc(c.code))}</b> ${esc(c.short)}</td><td class="el">${h.length ? (h.length > 4 ? '<span class="bh-more">…</span>' : '') + h.slice(-4).map(x => `<span class="bh">${lvChip(x.lv)}<i>${esc(fmtDateShort(x.ev.date))}</i></span>`).join('') : `<span class="xs muted">${p.used.has(c.code) ? 'pas encore positionné' : 'non évalué'}</span>`}</td><td class="ctr">${lvChip(last[c.code] && last[c.code].lv)}</td></tr>`;
       }).join('');
     }).join('')}</tbody></table>`;
   return `<section class="bil-part${p.pole ? ' pole-' + p.pole : ''}"><h3>${esc(p.title)}</h3>${p.sub ? `<p class="bil-psub">${esc(p.sub)}</p>` : ''}
@@ -981,14 +1010,58 @@ function bilPrint(){
 }
 
 function refList(acts, comps){
-  return `<div class="reflist">${acts.map(a => `<h3 class="refgroup"><b>${esc(a.code)}</b> ${esc(a.name)}</h3>` + comps.filter(c => actOf(c) === a.code).map(c => `<div class="card pad ref"><b>${esc(c.code)}</b> — ${esc(c.full)}<p><b style="color:var(--ink-2)">${esc(W.crit)} :</b> ${esc(c.crit)}</p></div>`).join('')).join('')}</div>`;
+  const ed = S.refEdit && S.canWrite && S.admin;
+  return `<div class="reflist">${acts.map(a => `<h3 class="refgroup"><b>${esc(a.code)}</b> ${esc(a.name)}</h3>` + comps.filter(c => actOf(c) === a.code).map(c => ed ? refEditRow(c)
+    : `<div class="card pad ref"><b>${esc(dc(c.code))}</b>${c.label ? ` <span class="xs muted">(code d'origine ${esc(c.code)})</span>` : ''} — ${esc(c.full)}<p><b style="color:var(--ink-2)">${esc(W.crit)} :</b> ${esc(c.crit)}</p></div>`).join('')).join('')}</div>`;
+}
+function refEditRow(c){
+  const o = REF_ORIG[c.code];
+  return `<div class="card pad ref refedit" data-ref="${esc(c.code)}">
+    <div class="row"><label class="fld" style="flex:0 1 150px"><span>Code</span><input type="text" data-rf="code" value="${esc(dc(c.code))}" maxlength="20" spellcheck="false" autocomplete="off"></label>
+      <label class="fld"><span>Intitulé court</span><input type="text" data-rf="short" value="${esc(c.short)}" maxlength="90"></label></div>
+    <label class="fld"><span>Intitulé</span><input type="text" data-rf="full" value="${esc(c.full)}"></label>
+    <label class="fld"><span>${esc(W.crit)}</span><textarea data-rf="crit" rows="3">${esc(c.crit)}</textarea></label>
+    <p class="xs muted refo">Origine : <b>${esc(c.code)}</b> · ${esc(o.short)} · <button type="button" class="linkbtn" data-act="ref-reset" data-code="${esc(c.code)}">Rétablir l'original</button></p></div>`;
+}
+function refTools(){
+  if (!(S.canWrite && S.admin)) return '';
+  const n = Object.keys((S.refDoc && S.refDoc.comps) || {}).length;
+  return S.refEdit
+    ? `<div class="reftools"><p class="hint">Les évaluations et positionnements déjà saisis sont conservés : le code d'origine reste l'identifiant enregistré, seul l'affichage change. Le référentiel modifié vaut pour toutes les classes et tous les formateurs.</p>
+        <div class="formactions"><button class="btn" type="button" data-act="ref-cancel">Annuler</button><button class="btn btn-primary" type="button" data-act="ref-save">Enregistrer le référentiel</button></div><p class="small" id="refErr" style="color:var(--danger)" hidden></p></div>`
+    : `<div class="reftools formactions" style="justify-content:flex-start"><button class="btn" type="button" data-act="ref-edit">Modifier le référentiel (codes, intitulés, ${esc(W.crit.toLowerCase())})</button>${n ? `<span class="hint">${n} ${esc(W.comp)}${n > 1 ? 's' : ''} modifié${n > 1 ? 's' : ''} par rapport au référentiel d'origine.</span>` : ''}</div>`;
 }
 function refHtml(){
-  if (!UNIFIED) return `<div class="section"><h2>Référentiel — ${UNIT} ${S.bloc}</h2><p class="hint">${esc(REF[S.bloc].title)} (${esc(CFG.refSource)}). Évaluation : ${esc(REF[S.bloc].modal)}</p>${refList(ACTS, COMPS)}</div>`;
-  return `<div class="section"><h2>Référentiel — ${esc(scopeLabel())}</h2><p class="hint">${esc(CFG.refSource)}.</p>` +
+  if (!UNIFIED) return `<div class="section" id="refSec"><h2>Référentiel — ${UNIT} ${S.bloc}</h2><p class="hint">${esc(REF[S.bloc].title)} (${esc(CFG.refSource)}). Évaluation : ${esc(REF[S.bloc].modal)}</p>${refTools()}${refList(ACTS, COMPS)}</div>`;
+  return `<div class="section" id="refSec"><h2>Référentiel — ${esc(scopeLabel())}</h2><p class="hint">${esc(CFG.refSource)}.</p>${refTools()}` +
     UNITS.map(u => `<h3 class="polehead pole-${u}">${esc(REF[u].label)}</h3><p class="hint">${esc(REF[u].title)}. Évaluation : ${esc(REF[u].modal)}</p>${refList(REF[u].acts, REF[u].comps)}`).join('') + `</div>`;
 }
-
+async function saveRef(){
+  const sec = $('#refSec'); if (!sec) return;
+  const err = $('#refErr'), fail = t => { err.textContent = t; err.hidden = false; err.scrollIntoView({block:'center'}); };
+  const rows = [...sec.querySelectorAll('.refedit')].map(el => { const v = k => el.querySelector(`[data-rf="${k}"]`).value.trim(); return {key:el.dataset.ref, code:v('code'), short:v('short'), full:v('full'), crit:v('crit')}; });
+  const seen = new Map();
+  for (const r of rows){
+    if (!/^[\p{L}\p{N}._-]{1,20}$/u.test(r.code)) return fail(`Code « ${r.code} » (origine ${r.key}) : lettres, chiffres, points ou tirets, 20 caractères au plus, sans espace.`);
+    if (ACT[r.code]) return fail(`Le code « ${r.code} » est déjà celui d'une compétence.`);
+    if (seen.has(r.code)) return fail(`Le code « ${r.code} » est donné deux fois (${seen.get(r.code)} et ${r.key}).`);
+    seen.set(r.code, r.key);
+    if (!r.short) return fail(`Intitulé court manquant pour ${r.code}.`);
+  }
+  // Critères non affichés ici (autre bloc ISMI) : leurs codes comptent aussi.
+  for (const c of ALL_COMPS) if (!rows.some(r => r.key === c.code) && seen.has(dc(c.code))) return fail(`Le code « ${dc(c.code)} » est déjà utilisé (origine ${c.code}).`);
+  const comps = {...((S.refDoc && S.refDoc.comps) || {})};
+  rows.forEach(r => { const o = REF_ORIG[r.key], v = {};
+    if (r.code !== r.key) v.code = r.code;
+    if (r.short !== o.short) v.short = r.short;
+    if (r.full && r.full !== o.full) v.full = r.full;
+    if (r.crit && r.crit !== o.crit) v.crit = r.crit;
+    if (Object.keys(v).length) comps[r.key] = v; else delete comps[r.key]; });
+  const data = {comps, updatedAt:new Date().toISOString(), updatedBy:S.me || null};
+  S.refDoc = data; applyRefOverrides(data); S.refEdit = false; S.builtKey = ''; render();
+  await setDoc('config/referentiel', data);
+  toast('Référentiel enregistré : codes et intitulés mis à jour partout.');
+}
 
 /* ---------- Progression BTS : modules et activités (document config/progression) ---------- */
 const ST_FULL = {A:'Abordée', M:'Mobilisée', FM:'Fortement mobilisée'};
@@ -1056,7 +1129,7 @@ function moduleAnalysis(id){
   for (const ev of evs){
     for (const s of studs){ total++; if (isDone(ev, resFor(ev.id, s.id))) done++; }
     for (const l of evalLines(ev)){
-      const c = COMP[l.code]; const K = c && comps[actOf(c)]; if (!K) continue;
+      const ac = lineAct(l.key); const K = ac && comps[ac]; if (!K) continue;
       if (ST_SHORT[l.status]) K.used.add(ST_SHORT[l.status]);
       K.evs.add(ev.id);
       for (const s of studs){
@@ -1382,9 +1455,9 @@ function buildPanel(){
     <div class="p-body${S.canWrite ? '' : ' p-dis'}" id="pBody">
       <div class="p-top"><label class="switch"><input type="checkbox" id="pAbsent"${S.canWrite ? '' : ' disabled'}> Absent</label>
         <div class="chrono"><span id="pChrono"></span>${S.canWrite ? `<button class="btn" data-act="p-start">Début</button><button class="btn" data-act="p-end">Fin</button>` : ''}</div></div>
-      ${lines.map(l => `<section class="p-line" data-k="${esc(l.key)}"><h3><b>${esc(l.key === 'TR' ? 'Transverse' : l.code)}</b>${esc(l.key === 'TR' ? '' : l.short)}<span class="status">${esc(l.key === 'TR' ? l.short : l.status)}${l.weight !== 1 ? ' · coef. ' + l.weight : ''}</span></h3>
+      ${lines.map(l => `<section class="p-line" data-k="${esc(l.key)}"><h3><b>${esc(l.key === 'TR' ? 'Transverse' : l.code)}</b>${esc(l.key === 'TR' ? '' : l.short)}${l.whole ? ' <span class="chip">compétence entière</span>' : ''}<span class="status">${esc(l.key === 'TR' ? l.short : l.status)}${l.weight !== 1 ? ' · coef. ' + l.weight : ''}</span></h3>
         <div class="seg" role="group" aria-label="Niveau ${esc(l.code)}">${LEVELS.map(k => `<button class="segbtn l-${k}" data-act="p-lv" data-k="${esc(l.key)}" data-l="${k}" aria-pressed="false" title="${esc(LEVEL_NAME[k] + (LEVEL_DESC[k] ? ' — ' + LEVEL_DESC[k] : ''))}">${k}</button>`).join('')}<button class="segclear" data-act="p-lv" data-k="${esc(l.key)}" data-l="" aria-label="Effacer le niveau ${esc(l.code)}" title="Effacer">×</button></div>
-        ${l.key === 'TR' ? '' : `<p class="crit">${esc(l.crit)}</p>`}</section>`).join('')}
+        ${l.key === 'TR' ? '' : l.whole ? `<ul class="crit critlist">${l.crits.map(x => `<li><b>${esc(x.code)}</b> ${esc(x.short)} : ${esc(x.crit)}</li>`).join('')}</ul>` : `<p class="crit">${esc(l.crit)}</p>`}</section>`).join('')}
       <div class="p-note"><span>Note calculée <strong id="pCalc">—</strong> /20</span><label for="pOverride">Note retenue <input id="pOverride" type="number" min="0" max="20" step="0.5" inputmode="decimal"></label></div>
       <label class="fld"><span>Restitution orale — questions posées, réponses</span><textarea id="pOral" rows="3"></textarea></label>
       <label class="fld"><span>Commentaires</span><textarea id="pComment" rows="3"></textarea></label>
@@ -1474,7 +1547,7 @@ function openEvalEditor(ev, preset){
     <p class="small" id="fErr" style="color:var(--danger)" hidden></p>
     <div class="formactions"><button class="btn" type="button" data-act="modal-cancel">Annuler</button><button class="btn btn-primary" type="submit">${isNew ? 'Créer l\'évaluation' : 'Enregistrer'}</button></div></form>`);
   autoTitle = isNew && ev.module ? ev.title : ''; autoCode = isNew && ev.module ? ev.code : '';
-  $('#fTitle', m).focus(); checkFm();
+  syncWhole(m); $('#fTitle', m).focus(); checkFm();
 }
 function defaultStatus(c, dom, mod){
   const pl = mod ? planned(mod, actOf(c)) : '';
@@ -1483,12 +1556,29 @@ function defaultStatus(c, dom, mod){
 }
 function compRow(c, x, dom, mod){
   const def = defaultStatus(c, dom, mod);
-  return `<div class="comprow"><label class="chk"><input type="checkbox" data-code="${c.code}"${x ? ' checked' : ''}><span><b>${c.code}</b> ${esc(c.short)}</span></label>
+  return `<div class="comprow"><label class="chk"><input type="checkbox" data-code="${c.code}"${x ? ' checked' : ''}><span><b>${esc(dc(c.code))}</b> ${esc(c.short)}</span></label>
     <select class="inp" data-status="${c.code}" aria-label="Statut de ${c.code}">${STATUSES.map(st => `<option value="${esc(st)}"${(x ? (x.status || '') : def) === st ? ' selected' : ''}>${st || '(sans statut)'}</option>`).join('')}</select>
     <label class="w">Coef. <input type="number" min="0" max="10" step="0.5" value="${x ? num(x.weight, 1) : 1}" data-weight="${c.code}" aria-label="Coefficient ${c.code}"></label></div>`;
 }
 function compList(list, sel, dom, mod){
-  return list.map((c, i) => { const g = actOf(c); const head = (i === 0 || actOf(list[i - 1]) !== g) && ACT[g] ? `<div class="compgroup"><b>${esc(g)}</b> ${esc(ACT[g].name)}<span class="planbadge" data-plan="${esc(g)}">${planBadge(mod, g)}</span></div>` : ''; return head + compRow(c, sel[c.code], dom, mod); }).join('');
+  // Par compétence : « compétence entière » (un seul positionnement) ou un ou plusieurs de ses critères, au choix.
+  const groups = []; list.forEach(c => { const g = actOf(c), last = groups[groups.length - 1]; if (last && last.g === g) last.cs.push(c); else groups.push({g, cs:[c]}); });
+  return groups.map(({g, cs}) => { const a = REAL_ACT[g];
+    const head = a ? `<div class="compgroup"><b>${esc(g)}</b> ${esc(a.name)}<span class="planbadge" data-plan="${esc(g)}">${planBadge(mod, g)}</span></div>` + wholeRow(a, sel[g], dom, mod) : '';
+    return head + `<div class="critrows" data-of="${esc(g)}">${cs.map(c => compRow(c, sel[c.code], dom, mod)).join('')}</div>`; }).join('');
+}
+function wholeStatus(a, dom, mod){ const pl = mod ? planned(mod, a.code) : ''; return pl ? ST_FULL[pl] : (UNIFIED && dom && a.unit !== dom ? 'Mobilisée' : CFG.defaultStatus); }
+function wholeRow(a, x, dom, mod){
+  const def = wholeStatus(a, dom, mod);
+  return `<div class="comprow whole"><label class="chk"><input type="checkbox" data-code="${esc(a.code)}" data-whole="${esc(a.code)}"${x ? ' checked' : ''}><span><b>${esc(a.code)}</b> Compétence entière <span class="xs muted">· un seul positionnement pour toute la compétence</span></span></label>
+    <select class="inp" data-status="${esc(a.code)}" aria-label="Statut de ${esc(a.code)}">${STATUSES.map(st => `<option value="${esc(st)}"${(x ? (x.status || '') : def) === st ? ' selected' : ''}>${st || '(sans statut)'}</option>`).join('')}</select>
+    <label class="w">Coef. <input type="number" min="0" max="10" step="0.5" value="${x ? num(x.weight, 1) : 1}" data-weight="${esc(a.code)}" aria-label="Coefficient ${esc(a.code)}"></label></div>`;
+}
+// Compétence entière cochée : ses critères sont décochés et grisés (l'un ou l'autre).
+function syncWhole(m){
+  if (!m) return;
+  m.querySelectorAll('[data-whole]').forEach(w => { const box = m.querySelector(`.critrows[data-of="${CSS.escape(w.dataset.whole)}"]`); if (!box) return;
+    box.classList.toggle('off', w.checked); box.querySelectorAll('[data-code]').forEach(i => { if (w.checked) i.checked = false; i.disabled = w.checked; }); });
 }
 /* BTS : pôle dominant demandé d'abord ; ses critères s'ouvrent en premier, les autres pôles restent disponibles (mobilisés). */
 function polePicker(ev, sel, isNew){
@@ -1497,7 +1587,7 @@ function polePicker(ev, sel, isNew){
   return `<label class="fld domfld"><span>Pôle dominant évalué</span><select id="fDom" class="inp" required>
       <option value="">— Choisir le pôle dominant —</option>${UNITS.map(u => `<option value="${u}"${u === dom ? ' selected' : ''}>${esc(REF[u].label)}</option>`).join('')}</select></label>
     <fieldset id="fComps"><legend>Critères évalués</legend><p class="hint">${esc(CFG.compHint)}</p><p class="small" id="fFm" style="color:var(--danger)" hidden></p>
-      ${order.map(u => { const n = REF[u].comps.filter(c => sel[c.code]).length;
+      ${order.map(u => { const n = REF[u].comps.filter(c => sel[c.code]).length + REF[u].acts.filter(a => sel[a.code]).length;
         return `<details class="polegroup pole-${u}" data-unit="${u}"${u === dom || n ? ' open' : ''}><summary><b>${poleCode(u)}</b> ${esc(poleShort(u))}<span class="dombadge"${u === dom ? '' : ' hidden'}>pôle dominant</span><span class="pgcount">${n ? n + ' coché' + (n > 1 ? 's' : '') : ''}</span></summary>${compList(REF[u].comps, sel, dom, mod)}</details>`; }).join('')}</fieldset>`;
 }
 function onDomChange(){
@@ -1512,7 +1602,7 @@ function onDomChange(){
 function applyDefaults(){
   const m = $('#modal'); if (!m) return;
   const dom = $('#fDom', m) ? Number($('#fDom', m).value) : 0, mod = $('#fMod', m) ? $('#fMod', m).value : '';
-  m.querySelectorAll('[data-code]').forEach(i => { if (!i.checked && COMP[i.dataset.code]) m.querySelector(`[data-status="${i.dataset.code}"]`).value = defaultStatus(COMP[i.dataset.code], dom, mod); });
+  m.querySelectorAll('[data-code]').forEach(i => { if (i.checked) return; const k = i.dataset.code, st = m.querySelector(`[data-status="${k}"]`); if (COMP[k]) st.value = defaultStatus(COMP[k], dom, mod); else if (REAL_ACT[k]) st.value = wholeStatus(REAL_ACT[k], dom, mod); });
   m.querySelectorAll('[data-plan]').forEach(b => { b.innerHTML = planBadge(mod, b.dataset.plan); });
 }
 let autoTitle = '', autoCode = '';
@@ -1523,7 +1613,7 @@ function onModChange(){
   const dom = $('#fDom', m);
   if (mod && dom && !dom.value && domGuess(mod)){ dom.value = String(domGuess(mod)); onDomChange(); }
   if (mod && !m.querySelector('[data-code]:checked')){
-    m.querySelectorAll('[data-code]').forEach(i => { if (planned(mod, actOf(COMP[i.dataset.code])) === 'FM'){ i.checked = true; m.querySelector(`[data-status="${i.dataset.code}"]`).value = 'Fortement mobilisée'; i.closest('details') && (i.closest('details').open = true); } });
+    m.querySelectorAll('[data-code]').forEach(i => { if (COMP[i.dataset.code] && !i.disabled && planned(mod, actOf(COMP[i.dataset.code])) === 'FM'){ i.checked = true; m.querySelector(`[data-status="${i.dataset.code}"]`).value = 'Fortement mobilisée'; i.closest('details') && (i.closest('details').open = true); } });
   }
   applyDefaults(); onActChange();
 }
@@ -1540,7 +1630,7 @@ function updatePoleCounts(){
 function checkFm(){
   const m = $('#modal'); const el = m && $('#fFm', m); if (!el || !CFG.fmMax) return;
   const acts = new Set([...m.querySelectorAll('[data-code]')].filter(i => i.checked && m.querySelector(`[data-status="${i.dataset.code}"]`).value === 'Fortement mobilisée')
-    .map(i => COMP[i.dataset.code] && actOf(COMP[i.dataset.code])).filter(a => a && !/^T/.test(a)));
+    .map(i => lineAct(i.dataset.code)).filter(a => a && !/^T/.test(a)));
   el.hidden = acts.size <= CFG.fmMax;
   el.textContent = `${acts.size} compétences fortement mobilisées (${[...acts].join(', ')}) : la règle de l'équipe en prévoit ${CFG.fmMax} au plus par activité.`;
 }
@@ -1553,7 +1643,7 @@ async function submitEval(form){
   if (!comps.length && !trLabel){ err.textContent = 'Cochez au moins une compétence, ou renseignez un objectif transverse.'; err.hidden = false; return; }
   const dom = UNIFIED ? Number($('#fDom', m).value) : 0;
   if (UNIFIED && !REF[dom]){ err.textContent = 'Choisissez le pôle dominant évalué.'; err.hidden = false; $('#fDom', m).focus(); return; }
-  if (UNIFIED && !comps.some(c => COMP[c.code] && COMP[c.code].unit === dom)){ err.textContent = `Cochez au moins un critère du pôle dominant (${poleCode(dom)} · ${poleShort(dom)}) : c'est lui qui est positionné.`; err.hidden = false; return; }
+  if (UNIFIED && !comps.some(c => lineUnit(c.code) === dom)){ err.textContent = `Cochez au moins une compétence ou un critère du pôle dominant (${poleCode(dom)} · ${poleShort(dom)}) : c'est lui qui est positionné.`; err.hidden = false; return; }
   const id = form.dataset.id || newId(); const old = evById(id);
   if (old && !canEditEval(old)){ closeModal(); toast("Cette évaluation a été créée par un autre formateur : vous ne pouvez pas la modifier."); return; }
   const data = {classId:old ? old.classId : S.classId, bloc:UNIFIED ? dom : (old ? unitOf(old) : S.bloc), title, code:$('#fCode', m).value.trim(), date:$('#fDate', m).value || today(), type:$('#fType', m).value,
@@ -1637,7 +1727,7 @@ function evalSheet(X, ev){
 }
 function legendSheet(X){
   const p = points();
-  const rows = [['Niveau', 'Signification', 'Points'], ...LEVELS.map(k => [k, LEVEL_NAME[k], p[k]]), [], ['Code', 'Compétence (' + scopeLabel() + ')', W.crit], ...COMPS.map(c => [c.code, c.full, c.crit])];
+  const rows = [['Niveau', 'Signification', 'Points'], ...LEVELS.map(k => [k, LEVEL_NAME[k], p[k]]), [], ['Code', 'Compétence (' + scopeLabel() + ')', W.crit], ...COMPS.map(c => [dc(c.code), c.full, c.crit])];
   const ws = X.utils.aoa_to_sheet(rows); ws['!cols'] = [{wch:10}, {wch:70}, {wch:70}]; return ws;
 }
 async function saveWorkbook(wb, filename){
@@ -1662,8 +1752,8 @@ async function exportClass(){
   notes.push([], ['Moyenne de classe', '', ...evs.map(ev => r2(evStats(ev).avg))]);
   const w1 = X.utils.aoa_to_sheet(notes); w1['!cols'] = [{wch:18}, {wch:16}, ...evs.map(() => ({wch:16})), {wch:10}];
   X.utils.book_append_sheet(wb, w1, sheetName('Notes', used));
-  const used3 = COMPS.filter(c => evs.some(ev => (ev.comps || []).some(x => x.code === c.code)));
-  const comp = [[cl.name + ' — dernier niveau par compétence'], [], ['Nom', 'Prénom', ...used3.map(c => c.code + ' ' + c.short)]];
+  const used3 = COMPS.filter(c => evs.some(ev => evHasCrit(ev, c.code)));
+  const comp = [[cl.name + ' — dernier niveau par compétence'], [], ['Nom', 'Prénom', ...used3.map(c => dc(c.code) + ' ' + c.short)]];
   studs.forEach(s => comp.push([s.nom, s.prenom, ...used3.map(c => { const h = compHistory(s.id, c.code); return h.length ? h[h.length - 1].lv : ''; })]));
   const w2 = X.utils.aoa_to_sheet(comp); w2['!cols'] = [{wch:18}, {wch:16}, ...used3.map(() => ({wch:16}))];
   X.utils.book_append_sheet(wb, w2, sheetName('Compétences', used));
@@ -1739,7 +1829,11 @@ document.addEventListener('click', async e => {
   if (a === 'save-now'){ saveNow(); return; }
   if (a === 'bil-print'){ bilPrint(); return; }
   if (!S.canWrite && !['export-eval','export-class'].includes(a)) return;
-  if (!S.admin && ['new-class','del-class','edit-student','del-student','del-examples','prog-import'].includes(a)) return;
+  if (!S.admin && ['new-class','del-class','edit-student','del-student','del-examples','prog-import','ref-edit','ref-save','ref-reset','ref-cancel'].includes(a)) return;
+  if (a === 'ref-edit'){ S.refEdit = true; S.builtKey = ''; render(); const sec = $('#refSec'); if (sec) sec.scrollIntoView({block:'start'}); return; }
+  if (a === 'ref-cancel'){ S.refEdit = false; S.builtKey = ''; render(); return; }
+  if (a === 'ref-save'){ saveRef(); return; }
+  if (a === 'ref-reset'){ const el = b.closest('.refedit'), o = REF_ORIG[b.dataset.code]; if (!el || !o) return; const set = (k, v) => { el.querySelector(`[data-rf="${k}"]`).value = v; }; set('code', b.dataset.code); set('short', o.short); set('full', o.full); set('crit', o.crit); return; }
   if ((a === 'edit-eval' || a === 'del-eval') && !canEditEval(evById(b.dataset.id))) return;
   if ((a === 'p-lv' || a === 'p-start' || a === 'p-end') && panelLocked()) return;
   if (a === 'p-validate'){ validateCurrent(b.dataset.next === '1'); return; }
@@ -1780,7 +1874,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.closest && t.closest('#bilForm')){ bilRead(); return; }
-  if (t.closest && t.closest('form[data-form="eval"]')){ if (t.id === 'fMod') onModChange(); if (t.id === 'fAct') onActChange(); if (t.id === 'fDom') onDomChange(); if (UNIFIED) updatePoleCounts(); checkFm(); }
+  if (t.closest && t.closest('form[data-form="eval"]')){ if (t.dataset && t.dataset.whole) syncWhole($('#modal')); if (t.id === 'fMod') onModChange(); if (t.id === 'fAct') onActChange(); if (t.id === 'fDom') onDomChange(); if (UNIFIED) updatePoleCounts(); checkFm(); }
   if (t.id === 'classSel'){ if (t.value === '__new'){ if (S.canWrite && S.admin) openNewClass(); else renderClassSelect(); } else { setClass(t.value); location.hash = '#evaluations'; } return; }
   if (!S.canWrite) return;
   if (t.classList.contains('lvsel')){ const ev = evById(t.dataset.ev); if (ev) saveResult(ev, t.dataset.s, {levels:{[t.dataset.k]: t.value || null}}); return; }
