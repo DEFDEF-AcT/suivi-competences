@@ -90,6 +90,7 @@ window.EVAL_CONFIG = {
   // Pôles non dissociés : toutes les évaluations ensemble, pôle dominant choisi à la création.
   progression:true,   // onglet Progression : l'artefact « Atelier BTS MV » tel quel, raccordé aux évaluations
   progressionBundle:'assets/progression-atelier.bin',
+  savoirsBundle:'assets/savoirs-bts.bin',   // onglet Savoirs : « Les savoirs associés aux modules de compétence », tel quel, chiffré
   formation:'BTS Maintenance des véhicules',
   bilanEpreuves:['E5', 'E7', 'E8'],   // bilan « épreuves » : pôles 1, 3 et 4 (E6 : pôle 2, relation clientèle)
   bilansProgression:['Bilan 1', 'Bilan 2', 'Bilan A1', 'Bilan 3'],   // bilans de la progression proposés en tête de la liste des bilans

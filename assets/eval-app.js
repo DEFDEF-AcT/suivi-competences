@@ -426,11 +426,11 @@ function parseRoute(){
   if (h.startsWith('etudiant-')) return {view:'etudiant', id:h.slice(9)};
   if (h.startsWith('module-')) return {view:'module', id:h.slice(7)};
   if (h.startsWith('bilans-')) return {view:'bilans', id:h.slice(7)};
-  if (['etudiants','synthese','reglages','progression','bilans'].includes(h)) return {view:h, id:null};
+  if (['etudiants','synthese','reglages','progression','bilans'].includes(h) || (h === 'savoirs' && CFG.savoirsBundle)) return {view:h, id:null};
   return {view:'evaluations', id:null};
 }
 function render(){
-  document.body.classList.toggle('atelier-mode', S.phase === 'ready' && S.route.view === 'progression');
+  document.body.classList.toggle('atelier-mode', S.phase === 'ready' && (S.route.view === 'progression' || S.route.view === 'savoirs'));
   document.body.classList.toggle('bilan-mode', S.phase === 'ready' && S.route.view === 'bilans');
   renderClassSelect(); renderTabs(); renderBanner(); renderMain();
   if (S.panel) updatePanel();
@@ -1124,6 +1124,48 @@ VIEWS.progression = {
     atelierInject();
   }
 };
+/* ---------- Onglet Savoirs : « Les savoirs associés aux modules de compétence », tel quel ----------
+   Le document d'origine est livré chiffré (assets/savoirs-bts.bin), déchiffré après connexion et affiché
+   sans modification dans son cadre, en pleine largeur, comme l'onglet Progression. */
+let savHTML = null, savLoad = null, savErr = null;
+function ensureSavoirs(){
+  if (savHTML || savLoad) return savLoad || Promise.resolve(savHTML);
+  if (!CFG.savoirsBundle || !window.openSealed){ savErr = 'Document des savoirs indisponible.'; return Promise.reject(new Error(savErr)); }
+  savLoad = window.openSealed(CFG.savoirsBundle)
+    .then(html => { savHTML = html; savErr = null; savLoad = null; scheduleRender(); return html; })
+    .catch(e => { savLoad = null; savErr = e.message || String(e); scheduleRender(); throw e; });
+  return savLoad;
+}
+VIEWS.savoirs = {
+  build(){
+    return `<div id="savMsg" class="card empty atelier-msg"><h2>Ouverture des savoirs associés…</h2><p>Déchiffrement du document « Les savoirs associés aux modules de compétence ».</p></div>
+      <iframe id="savFrame" class="atelier-frame" title="Les savoirs associés aux modules de compétence" hidden></iframe>`;
+  },
+  update(){
+    const f = $('#savFrame'); if (!f) return;
+    if (!savHTML){
+      if (savErr) $('#savMsg').innerHTML = `<h2>Les savoirs associés n'ont pas pu s'ouvrir</h2><p>${esc(savErr)}</p>`;
+      else ensureSavoirs().catch(() => {});
+      return;
+    }
+    if (f.dataset.loaded) return;
+    f.dataset.loaded = '1';
+    window.__SAVOIRS_HTML = savHTML;
+    window.__SAVOIRS_READY = win => savoirsReady(win, f);
+    $('#savMsg').hidden = true; f.hidden = false;
+    f.src = 'savoirs-bts.html';
+  }
+};
+function savoirsReady(win, f){
+  window.__SAVOIRS_HTML = null;
+  if (window.Auth && Auth.watchActivity) Auth.watchActivity(win);
+  const d = win.document;
+  d.documentElement.setAttribute('data-theme', 'light');   // l'application est en thème clair
+  // Hauteur du contenu (et non de la fenêtre du cadre) : le cadre raccourcit quand on passe à une vue plus courte.
+  const fit = () => { f.style.height = Math.max(480, Math.ceil(d.documentElement.getBoundingClientRect().height)) + 'px'; };
+  new win.ResizeObserver(fit).observe(d.body); fit();
+}
+
 const ATELIER_CSS = `
 .sc-tp{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:5px}
 .sc-btn{border:1px solid var(--navy);background:#fff;color:var(--navy);border-radius:7px;padding:1px 10px;font:700 14px/1.7 'Barlow Condensed',Arial,sans-serif;cursor:pointer}
