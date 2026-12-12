@@ -404,6 +404,7 @@ function subscribeGlobal(){
     if (!S.refEdit) S.builtKey = '';   // tout réafficher avec les codes et intitulés à jour (sauf pendant la modification)
     scheduleRender();
   }, err => console.error(err));
+  if (CFG.progression) S.db.doc('config/criteres').onSnapshot(snap => { S.crit = snap.exists ? snap.data() : null; scheduleRender(); }, err => console.error(err));
   if (CFG.progression) S.db.doc('config/progression').onSnapshot(snap => { progDoc = snap.exists ? snap.data() : null; ensureAtelier().catch(() => {}); }, err => console.error(err));
 }
 function pickClass(){
@@ -1261,6 +1262,14 @@ const ATELIER_CSS = `
 .sc-al{grid-column:2/-1;font-size:13px;font-weight:600;color:#8a4b00}
 .sc-al.err{color:#b4231a}
 .sc-evals .bul a{color:var(--navy);font-weight:600}
+.sc-crits{display:flex;flex-direction:column;gap:8px}
+.sc-crit{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+.sc-crit b{font:700 18px/1.25 'Barlow Condensed',Arial,sans-serif}
+.sc-sub{font-size:13.5px;color:var(--mut);margin:1px 0 6px}
+.sc-crit p{margin:5px 0;font-size:14.5px;line-height:1.45}
+.sc-mode{display:inline-block;min-width:64px;text-align:center;border-radius:999px;padding:1px 10px;margin-right:6px;font-size:13px;font-weight:600}
+.sc-ecrite{background:#e4ecf8;color:#1f4e79}.sc-orale{background:#fbe6d6;color:#8a3b12}.sc-pratique{background:#e2f2e6;color:#1f6b3a}
+.sc-small{font-size:13px;line-height:1.6;padding:0 9px;margin-left:8px;vertical-align:middle}
 @media (max-width:760px){.sc-crow{grid-template-columns:62px minmax(0,1fr)}.sc-bar,.sc-val{grid-column:2}}`;
 function atelierReady(win, f){
   atWin = win; window.__ATELIER_HTML = null;
@@ -1283,6 +1292,7 @@ function atelierClick(e){
   if (a === 'new') openEvalEditor(null, {module:b.dataset.mod, activity:b.dataset.actKey || ''});
   else if (a === 'eval') location.hash = '#eval-' + b.dataset.id;
   else if (a === 'analyse') location.hash = '#module-' + b.dataset.mod;
+  else if (a === 'crit') openCritEditor(b.dataset.mod, Number(b.dataset.sem));
 }
 /* Raccord des évaluations dans le détail du module affiché par l'artefact (calendrier). */
 function atelierInject(){
@@ -1315,6 +1325,57 @@ function alertsLines(mod, code, K){
   if (!pl && K.n && !K.used.has('FM')) out.push(['', 'évaluée, non prévue dans ce module']);
   return out.map(([c, t]) => `<span class="sc-al ${c}">⚠ ${esc(t)}</span>`).join('');
 }
+/* Critères d'évaluation Écrite, Orale, Pratique (config/criteres) : un texte commun par compétence, ajustable semestre
+   par semestre (S1 à S4) par l'enseignant. Le bloc d'un module affiche ceux du semestre de sa période. */
+const CRIT_MODES = [['ecrite', 'Écrite'], ['orale', 'Orale'], ['pratique', 'Pratique']];
+const MOIS = {janv:1, 'févr':2, fevr:2, mars:3, avr:4, mai:5, juin:6, juil:7, 'août':8, sept:9, oct:10, nov:11, 'déc':12, dec:12};
+function semOf(u){
+  const p = S.prog && S.prog.per[u.pk], y = Number(u.y || (p && p.y) || 1);
+  const m = p && MOIS[String(p.mo || '').trim().split(/[\s.–-]+/)[0].toLowerCase()];
+  return (y - 1) * 2 + (!m || m >= 8 || m === 1 ? 1 : 2);   // semestre impair : septembre à janvier
+}
+function critText(code, sem, mode){
+  const C = S.crit || {}, s = C.sem && C.sem[sem] && C.sem[sem][code];
+  return (s && s[mode] != null ? s[mode] : (C.base && C.base[code] && C.base[code][mode])) || '';
+}
+const modComps = u => { const A = moduleAnalysis(u.id); return comp11().filter(a => planned(u.id, a.code) || A.comps[a.code].n); };
+function critCardHtml(a, sem){
+  const act = S.crit && S.crit.act && S.crit.act[a.code];
+  const lines = CRIT_MODES.map(([k, n]) => { const t = critText(a.code, sem, k); return t ? `<p><span class="sc-mode sc-${k}">${n}</span> ${esc(t)}</p>` : ''; }).join('');
+  return `<div class="sc-crit"><b>${esc(a.code)} – ${esc(a.name)}</b><div class="sc-sub">Bloc ${a.unit} · ${esc(act || poleShort(a.unit))}</div>${lines || '<p class="sc-mut">Critères à définir pour ce semestre.</p>'}</div>`;
+}
+function critBlockHtml(u, comps){
+  const sem = semOf(u), ed = S.canWrite && S.admin;
+  return `<div><div class="lab">Critères d'évaluation · semestre ${sem} (BTS ${Math.ceil(sem / 2)})${ed ? ` <button type="button" class="sc-btn sc-small" data-sc="crit" data-mod="${esc(u.id)}" data-sem="${sem}">Modifier</button>` : ''}</div>
+    <div class="sc-crits">${comps.map(a => critCardHtml(a, sem)).join('')}</div></div>`;
+}
+function critRowsHtml(comps, sem){
+  return comps.map(a => `<fieldset class="critset" data-code="${esc(a.code)}"><legend><b>${esc(a.code)}</b> ${esc(a.name)}</legend>${CRIT_MODES.map(([k, n]) => `<label class="fld"><span>${n}</span><textarea rows="2" data-cm="${k}">${esc(critText(a.code, sem, k))}</textarea></label>`).join('')}</fieldset>`).join('');
+}
+function openCritEditor(modId, sem){
+  if (!(S.canWrite && S.admin)) return;
+  const u = progUnit(modId); if (!u) return;
+  const m = openModal(`<form class="form" data-form="crit" data-mod="${esc(modId)}">
+    <h2>Critères d'évaluation · ${esc(u.code)} ${esc(u.title)}</h2>
+    <label class="fld" style="max-width:280px"><span>Semestre</span><select id="critSem" class="inp">${[1, 2, 3, 4].map(n => `<option value="${n}"${n === sem ? ' selected' : ''}>Semestre ${n} · BTS ${Math.ceil(n / 2)}</option>`).join('')}</select></label>
+    <p class="hint">Les critères d'un semestre valent pour tous les modules de ce semestre. Un texte laissé identique au texte commun continue de le suivre ; un champ vidé n'affiche rien pour ce semestre.</p>
+    <div id="critRows">${critRowsHtml(modComps(u), sem)}</div>
+    <div class="formactions"><button class="btn" type="button" data-act="modal-cancel">Annuler</button><button class="btn btn-primary" type="submit">Enregistrer</button></div></form>`);
+  const t = m && m.querySelector('textarea'); if (t) t.focus();
+}
+async function saveCrit(f){
+  const sem = String(Number($('#critSem', f).value) || 1);
+  const C = JSON.parse(JSON.stringify(S.crit || {})); C.base = C.base || {}; C.sem = C.sem || {}; C.sem[sem] = C.sem[sem] || {};
+  f.querySelectorAll('.critset').forEach(fs => {
+    const code = fs.dataset.code, base = C.base[code] || {}, v = {};
+    CRIT_MODES.forEach(([k]) => { const t = fs.querySelector(`[data-cm="${k}"]`).value.trim(); if (t !== (base[k] || '')) v[k] = t; });
+    if (Object.keys(v).length) C.sem[sem][code] = v; else delete C.sem[sem][code];
+  });
+  C.updatedAt = new Date().toISOString(); C.updatedBy = S.me || null;
+  closeModal(); S.crit = C; scheduleRender();
+  await setDoc('config/criteres', C);
+  toast(`Critères du semestre ${sem} enregistrés.`);
+}
 function moduleBlockHtml(u){
   const A = moduleAnalysis(u.id), seuil = seuilLevel(), cl = S.classes.find(c => c.id === S.classId), tp = u.tp || [];
   const evaluated = tp.filter(t => A.evs.some(ev => ev.activity === actKey(t))).length;
@@ -1334,6 +1395,7 @@ function moduleBlockHtml(u){
       <div><b>${A.total ? Math.round(A.done / A.total * 100) + ' %' : '—'}</b><span>saisie</span></div><div><b>${fmtNote(avgOf(A.notes.filter(n => n != null)))}</b><span>moyenne</span></div>
       <div><b>${pos ? Math.round(acq / pos * 100) + ' %' : '—'}</b><span>acquis ${seuil}+</span></div></div>
     ${comps.length ? `<div><div class="lab">Compétences du module · prévu et évalué</div><div class="sc-comps">${rows}</div></div>` : ''}
+    ${comps.length ? critBlockHtml(u, comps) : ''}
     <div><div class="lab">Évaluations</div>${list}</div>
     <div class="tags">${S.canWrite ? `<button type="button" class="more" data-sc="new" data-mod="${esc(u.id)}" data-act-key="">+ Évaluer le module</button>` : ''}<button type="button" class="more" data-sc="analyse" data-mod="${esc(u.id)}">Analyse détaillée du module</button></div>`;
 }
@@ -1875,6 +1937,7 @@ document.addEventListener('change', e => {
   const t = e.target;
   if (t.closest && t.closest('#bilForm')){ bilRead(); return; }
   if (t.closest && t.closest('form[data-form="eval"]')){ if (t.dataset && t.dataset.whole) syncWhole($('#modal')); if (t.id === 'fMod') onModChange(); if (t.id === 'fAct') onActChange(); if (t.id === 'fDom') onDomChange(); if (UNIFIED) updatePoleCounts(); checkFm(); }
+  if (t.id === 'critSem'){ const f = t.closest('form'), u = f && progUnit(f.dataset.mod); if (u) $('#critRows', f).innerHTML = critRowsHtml(modComps(u), Number(t.value)); return; }
   if (t.id === 'classSel'){ if (t.value === '__new'){ if (S.canWrite && S.admin) openNewClass(); else renderClassSelect(); } else { setClass(t.value); location.hash = '#evaluations'; } return; }
   if (!S.canWrite) return;
   if (t.classList.contains('lvsel')){ const ev = evById(t.dataset.ev); if (ev) saveResult(ev, t.dataset.s, {levels:{[t.dataset.k]: t.value || null}}); return; }
@@ -1893,6 +1956,7 @@ document.addEventListener('submit', async e => {
   if (!S.canWrite) return;
   const k = f.dataset.form;
   if (k === 'eval') return submitEval(f);
+  if (k === 'crit'){ if (S.admin) saveCrit(f); return; }
   if (!S.admin) return;
   if (k === 'first-class'){ const n = $('#firstClassName').value.trim(); if (n) createClass(n); return; }
   if (k === 'new-class'){ const n = $('#ncName').value.trim(); if (!n) return; closeModal(); createClass(n); return; }

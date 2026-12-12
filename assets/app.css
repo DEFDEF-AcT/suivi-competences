@@ -259,3 +259,5 @@ body.atelier-mode .atelier-msg{margin:22px max(16px,3vw)}
 .refedit{display:grid; gap:8px}
 .refedit textarea{min-height:64px}
 .refo{margin:0}
+.critset{margin:10px 0}
+.critset textarea{min-height:52px}
